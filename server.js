@@ -138,8 +138,15 @@ function updateBmsFromTopic(topic, parsedPayload) {
     setNumericField("state_of_charge", parsedPayload);
   }
 
-  // Keep this check after state_of_charge so SOC topics are not treated as current.
-  if (normalizedTopic.includes("/current") || normalizedTopic.includes("_current") || normalizedTopic.includes("bms_current")) {
+  // Only map main pack current from explicit BMS current topics.
+  if (normalizedTopic.includes("bms_current") || normalizedTopic.includes("/current/state")) {
+    if (!normalizedTopic.includes("balancing_current")) {
+      setNumericField("current", parsedPayload);
+    }
+  }
+
+  // Keep this fallback after specific checks; ignore balancing current here too.
+  if ((normalizedTopic.includes("/current") || normalizedTopic.includes("_current")) && !normalizedTopic.includes("balancing_current")) {
     setNumericField("current", parsedPayload);
   }
 
