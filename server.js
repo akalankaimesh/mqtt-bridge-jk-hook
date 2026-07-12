@@ -12,6 +12,16 @@ app.use(express.static(path.join(__dirname, "public")));
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const configuredTopicFilter = (process.env.MQTT_TOPIC || "#").trim();
 const topicFilter = configuredTopicFilter.endsWith("/") ? `${configuredTopicFilter}#` : configuredTopicFilter;
+const controlBearerToken = (process.env.CONTROL_BEARER_TOKEN || "").trim();
+const toggleRateLimitWindowMs = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_WINDOW_MS || "60000", 10);
+const toggleRateLimitMax = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_MAX || "10", 10);
+const inferredTopicBase = topicFilter
+  .replace(/\/+$/, "")
+  .replace(/\/\#$/, "")
+  .replace(/\/\+$/, "")
+  .replace(/\/$/, "");
+const socOutputCommandTopic =
+  (process.env.SOC_OUTPUT_COMMAND_TOPIC || `${inferredTopicBase}/switch/soc_controlled_output/command`).trim();
 
 // In-memory cache with the latest MQTT packet.
 let latestData = {
@@ -34,6 +44,8 @@ const bmsData = {
   inverter_on: null,
   raw_topics: {}
 };
+
+const toggleRateLimitStore = new Map();
 
 function toNumberOrNull(value) {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -163,6 +175,49 @@ function updateBmsFromTopic(topic, parsedPayload) {
   }
 }
 
+function requireControlBearerToken(req, res, next) {
+  if (!controlBearerToken) {
+    return res.status(500).json({
+      status: "error",
+      message: "CONTROL_BEARER_TOKEN is not configured"
+    });
+  }
+
+  const authHeader = req.headers.authorization || "";
+  const [scheme, token] = authHeader.split(" ");
+  if (scheme !== "Bearer" || !token || token !== controlBearerToken) {
+    return res.status(401).json({
+      status: "error",
+      message: "Unauthorized"
+    });
+  }
+
+  return next();
+}
+
+function limitToggleRequests(req, res, next) {
+  const now = Date.now();
+  const key = req.ip || "unknown";
+  const entry = toggleRateLimitStore.get(key);
+
+  if (!entry || now - entry.windowStart > toggleRateLimitWindowMs) {
+    toggleRateLimitStore.set(key, { windowStart: now, count: 1 });
+    return next();
+  }
+
+  if (entry.count >= toggleRateLimitMax) {
+    const retryAfterSeconds = Math.ceil((toggleRateLimitWindowMs - (now - entry.windowStart)) / 1000);
+    res.set("Retry-After", String(retryAfterSeconds));
+    return res.status(429).json({
+      status: "error",
+      message: "Too many toggle requests"
+    });
+  }
+
+  entry.count += 1;
+  return next();
+}
+
 const brokerUrl = process.env.HIVEMQ_URL;
 const mqttOptions = {
   username: process.env.HIVEMQ_USERNAME,
@@ -248,6 +303,57 @@ app.get("/bms/relay-data", (req, res) => {
   res.json({
     soc: bmsData.state_of_charge,
     soc_controlled_output: bmsData.inverter_on
+  });
+});
+
+app.post("/bms/soc-output/toggle", requireControlBearerToken, limitToggleRequests, (req, res) => {
+  if (!client.connected) {
+    return res.status(503).json({
+      status: "error",
+      message: "MQTT client is not connected"
+    });
+  }
+
+  const requestedState = req.body?.state;
+  let targetState;
+
+  if (requestedState !== undefined) {
+    targetState = toBoolOrNull(requestedState);
+    if (targetState === null) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid state. Use true/false, on/off, or 1/0"
+      });
+    }
+  } else {
+    if (bmsData.inverter_on === null) {
+      return res.status(409).json({
+        status: "error",
+        message: "Current SOC output state unknown. Provide state in request body."
+      });
+    }
+    targetState = !bmsData.inverter_on;
+  }
+
+  const payload = targetState ? "ON" : "OFF";
+
+  return client.publish(socOutputCommandTopic, payload, { qos: 1, retain: false }, (err) => {
+    if (err) {
+      return res.status(500).json({
+        status: "error",
+        message: "Failed to publish toggle command",
+        details: err.message
+      });
+    }
+
+    bmsData.inverter_on = targetState;
+
+    return res.json({
+      status: "success",
+      soc_output: targetState,
+      payload,
+      topic: socOutputCommandTopic
+    });
   });
 });
 
