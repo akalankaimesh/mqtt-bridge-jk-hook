@@ -16,6 +16,7 @@ const topicFilter = configuredTopicFilter.endsWith("/") ? `${configuredTopicFilt
 const controlBearerToken = (process.env.CONTROL_BEARER_TOKEN || "").trim();
 const toggleRateLimitWindowMs = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_WINDOW_MS || "60000", 10);
 const toggleRateLimitMax = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_MAX || "10", 10);
+const bmsStaleAfterMs = Number.parseInt(process.env.BMS_STALE_AFTER_MS || "300000", 10);
 const mqttKeepaliveSeconds = Number.parseInt(process.env.MQTT_KEEPALIVE_SECONDS || "30", 10);
 const mqttReconnectMs = Number.parseInt(process.env.MQTT_RECONNECT_MS || "5000", 10);
 const mqttConnectTimeoutMs = Number.parseInt(process.env.MQTT_CONNECT_TIMEOUT_MS || "20000", 10);
@@ -41,6 +42,15 @@ const bmsData = {
   status: "waiting_for_data",
   timestamp: null,
   source_topic: null,
+  last_message_at: null,
+  last_bms_update_at: null,
+  device_online: null,
+  field_timestamps: {
+    total_voltage: null,
+    current: null,
+    state_of_charge: null,
+    inverter_on: null
+  },
   total_voltage: null,
   current: null,
   state_of_charge: null,
@@ -107,63 +117,112 @@ function toBoolOrNull(value) {
 function setNumericField(field, value) {
   const numberValue = toNumberOrNull(value);
   if (numberValue !== null) {
+    const nowIso = new Date().toISOString();
     bmsData[field] = numberValue;
+    bmsData.last_bms_update_at = nowIso;
+    if (Object.prototype.hasOwnProperty.call(bmsData.field_timestamps, field)) {
+      bmsData.field_timestamps[field] = nowIso;
+    }
   }
 }
 
 function setBooleanField(field, value) {
   const boolValue = toBoolOrNull(value);
   if (boolValue !== null) {
+    const nowIso = new Date().toISOString();
     bmsData[field] = boolValue;
+    bmsData.last_bms_update_at = nowIso;
+    if (Object.prototype.hasOwnProperty.call(bmsData.field_timestamps, field)) {
+      bmsData.field_timestamps[field] = nowIso;
+    }
   }
+}
+
+function getBmsSnapshot() {
+  const now = Date.now();
+  const requiredFields = ["total_voltage", "current", "state_of_charge"];
+  const hasRecentCoreFields = requiredFields.every((field) => {
+    const ts = bmsData.field_timestamps[field];
+    const tsMs = ts ? Date.parse(ts) : NaN;
+    return Number.isFinite(tsMs) && now - tsMs <= bmsStaleAfterMs;
+  });
+
+  // Prefer real data freshness over retained status topic noise.
+  const isLive = hasRecentCoreFields;
+
+  if (isLive) {
+    return {
+      ...bmsData,
+      status: "success",
+      is_live: true,
+      is_stale: false
+    };
+  }
+
+  return {
+    ...bmsData,
+    status: "stale",
+    is_live: false,
+    is_stale: true
+  };
 }
 
 function updateBmsFromTopic(topic, parsedPayload) {
   const normalizedTopic = topic.toLowerCase();
   const textPayload = typeof parsedPayload === "string" ? parsedPayload : JSON.stringify(parsedPayload);
 
-  bmsData.timestamp = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  bmsData.timestamp = nowIso;
+  bmsData.last_message_at = nowIso;
   bmsData.source_topic = topic;
   bmsData.status = "success";
+
+  // Any non-status packet from this device means it is currently online.
+  if (!normalizedTopic.endsWith("/status")) {
+    bmsData.device_online = true;
+  }
+
   bmsData.raw_topics[topic] = {
     timestamp: bmsData.timestamp,
     payload: parsedPayload
   };
 
-  if (normalizedTopic.includes("total_voltage") || normalizedTopic.includes("bms_voltage")) {
+  // Exact topic mapping based on ESPHome names in the provided YAML.
+  if (normalizedTopic.endsWith("/sensor/bms_total_voltage/state")) {
     setNumericField("total_voltage", parsedPayload);
   }
 
-  if (normalizedTopic.includes("state_of_charge") || normalizedTopic.includes("/soc") || normalizedTopic.includes("_soc")) {
+  if (normalizedTopic.endsWith("/sensor/bms_state_of_charge/state")) {
     setNumericField("state_of_charge", parsedPayload);
   }
 
-  // Only map main pack current from explicit BMS current topics.
-  if (normalizedTopic.includes("bms_current") || normalizedTopic.includes("/current/state")) {
-    if (!normalizedTopic.includes("balancing_current")) {
-      setNumericField("current", parsedPayload);
-    }
-  }
-
-  // Keep this fallback after specific checks; ignore balancing current here too.
-  if ((normalizedTopic.includes("/current") || normalizedTopic.includes("_current")) && !normalizedTopic.includes("balancing_current")) {
+  if (normalizedTopic.endsWith("/sensor/bms_current/state")) {
     setNumericField("current", parsedPayload);
   }
 
-  if (normalizedTopic.includes("charging_allowed")) {
+  if (normalizedTopic.endsWith("/switch/bms_charging_allowed/state")) {
     setBooleanField("charging_allowed", parsedPayload);
   }
 
-  if (normalizedTopic.includes("discharging_allowed")) {
+  if (normalizedTopic.endsWith("/switch/bms_discharging_allowed/state")) {
     setBooleanField("discharging_allowed", parsedPayload);
   }
 
-  if (normalizedTopic.includes("active_balancer") || normalizedTopic.includes("/balancer")) {
+  if (normalizedTopic.endsWith("/switch/bms_active_balancer/state")) {
     setBooleanField("active_balancer", parsedPayload);
   }
 
-  if (normalizedTopic.includes("soc_controlled_output") || normalizedTopic.includes("inverter")) {
+  if (normalizedTopic.endsWith("/switch/soc_controlled_output/state")) {
     setBooleanField("inverter_on", parsedPayload);
+  }
+
+  if (normalizedTopic.endsWith("/status")) {
+    const statusValue = String(parsedPayload).trim().toLowerCase();
+    if (statusValue === "online") {
+      bmsData.device_online = true;
+    } else if (statusValue === "offline") {
+      bmsData.device_online = false;
+    }
   }
 
   // If a JSON object is published on a single topic, pick known JK-BMS keys directly.
@@ -325,28 +384,39 @@ client.on("error", (err) => {
 });
 
 app.get("/api/data", (req, res) => {
+  const bmsSnapshot = getBmsSnapshot();
   res.json({
     ...latestData,
     bms: {
-      total_voltage: bmsData.total_voltage,
-      current: bmsData.current,
-      state_of_charge: bmsData.state_of_charge,
-      charging_allowed: bmsData.charging_allowed,
-      discharging_allowed: bmsData.discharging_allowed,
-      active_balancer: bmsData.active_balancer,
-      inverter_on: bmsData.inverter_on
+      total_voltage: bmsSnapshot.total_voltage,
+      current: bmsSnapshot.current,
+      state_of_charge: bmsSnapshot.state_of_charge,
+      charging_allowed: bmsSnapshot.charging_allowed,
+      discharging_allowed: bmsSnapshot.discharging_allowed,
+      active_balancer: bmsSnapshot.active_balancer,
+      inverter_on: bmsSnapshot.inverter_on,
+      is_live: bmsSnapshot.is_live,
+      is_stale: bmsSnapshot.is_stale,
+      device_online: bmsSnapshot.device_online,
+      last_bms_update_at: bmsSnapshot.last_bms_update_at
     }
   });
 });
 
 app.get("/api/bms", (req, res) => {
-  res.json(bmsData);
+  res.json(getBmsSnapshot());
 });
 
 app.get("/bms/relay-data", (req, res) => {
+  const bmsSnapshot = getBmsSnapshot();
   res.json({
-    soc: bmsData.state_of_charge,
-    soc_controlled_output: bmsData.inverter_on
+    soc: bmsSnapshot.is_live ? bmsSnapshot.state_of_charge : null,
+    soc_controlled_output: bmsSnapshot.is_live ? bmsSnapshot.inverter_on : null,
+    is_live: bmsSnapshot.is_live,
+    last_known_soc: bmsSnapshot.state_of_charge,
+    last_known_soc_controlled_output: bmsSnapshot.inverter_on,
+    last_bms_update_at: bmsSnapshot.last_bms_update_at,
+    device_online: bmsSnapshot.device_online
   });
 });
 
