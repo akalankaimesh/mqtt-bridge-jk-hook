@@ -244,6 +244,13 @@ app.get("/api/bms", (req, res) => {
   res.json(bmsData);
 });
 
+app.get("/bms/relay-data", (req, res) => {
+  res.json({
+    soc: bmsData.state_of_charge,
+    soc_controlled_output: bmsData.inverter_on
+  });
+});
+
 app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
