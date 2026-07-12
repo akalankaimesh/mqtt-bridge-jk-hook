@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JK Hook BMS Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-deep: #07111a;
+      --bg-mid: #102436;
+      --panel: rgba(13, 34, 52, 0.72);
+      --panel-border: rgba(134, 203, 255, 0.22);
+      --text: #e8f6ff;
+      --muted: #9fc0d8;
+      --accent: #4dd6ff;
+      --accent-2: #ff9f5a;
+      --ok: #5ff0a7;
+      --warn: #ffd166;
+      --off: #9ca6b2;
+      --shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: "Space Grotesk", sans-serif;
+      background:
+        radial-gradient(1200px 500px at -10% -20%, rgba(80, 214, 255, 0.2), transparent 60%),
+        radial-gradient(700px 420px at 110% 10%, rgba(255, 159, 90, 0.24), transparent 60%),
+        linear-gradient(150deg, var(--bg-deep), var(--bg-mid));
+      padding: 20px;
+    }
+
+    .wrap {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+
+    .header {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(8px);
+      animation: reveal 500ms ease-out;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.4rem, 2.8vw, 2rem);
+      letter-spacing: 0.02em;
+    }
+
+    .sub {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 0.95rem;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      display: inline-block;
+      margin-right: 6px;
+      transform: translateY(1px);
+      background: var(--off);
+    }
+
+    .status-dot.ok {
+      background: var(--ok);
+      box-shadow: 0 0 14px rgba(95, 240, 167, 0.8);
+    }
+
+    .grid {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(8px);
+      animation: reveal 560ms ease-out;
+    }
+
+    .label {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+    }
+
+    .value {
+      margin: 8px 0 0;
+      font-size: clamp(1.4rem, 3vw, 2rem);
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .mono {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.84rem;
+      color: #b7ddff;
+      word-break: break-all;
+    }
+
+    .switch-row {
+      display: grid;
+      gap: 8px;
+    }
+
+    .switch {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .pill {
+      font-size: 0.77rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      border-radius: 999px;
+      padding: 4px 9px;
+      color: #081b12;
+      background: var(--off);
+    }
+
+    .pill.on {
+      background: var(--ok);
+    }
+
+    .table-wrap {
+      overflow: auto;
+      max-height: 320px;
+      border-radius: 14px;
+      border: 1px solid var(--panel-border);
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      animation: reveal 620ms ease-out;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 640px;
+      font-size: 0.88rem;
+    }
+
+    th,
+    td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      vertical-align: top;
+    }
+
+    th {
+      color: #c8e6ff;
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+      background: rgba(7, 17, 26, 0.9);
+      backdrop-filter: blur(5px);
+    }
+
+    .tiny {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    @keyframes reveal {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    @media (max-width: 700px) {
+      body {
+        padding: 12px;
+      }
+
+      .header,
+      .card {
+        padding: 12px;
+      }
+
+      .table-wrap {
+        max-height: 260px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="header">
+      <h1>JK Hook BMS Live Monitor</h1>
+      <div class="sub">
+        <span><span id="mqttDot" class="status-dot"></span><span id="mqttStatus">MQTT: checking...</span></span>
+        <span>Refresh: 2s</span>
+        <span id="lastUpdate">Last update: --</span>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <p class="label">Total Voltage</p>
+        <p id="voltage" class="value">-- V</p>
+      </article>
+      <article class="card">
+        <p class="label">Current</p>
+        <p id="current" class="value">-- A</p>
+      </article>
+      <article class="card">
+        <p class="label">State of Charge</p>
+        <p id="soc" class="value">-- %</p>
+      </article>
+      <article class="card">
+        <p class="label">Source Topic</p>
+        <p id="sourceTopic" class="mono">--</p>
+      </article>
+      <article class="card">
+        <p class="label">BMS Switch States</p>
+        <div class="switch-row">
+          <div class="switch"><span>Inverter Output</span><span id="inverterOn" class="pill">N/A</span></div>
+          <div class="switch"><span>Charging Allowed</span><span id="chargingAllowed" class="pill">N/A</span></div>
+          <div class="switch"><span>Discharging Allowed</span><span id="dischargingAllowed" class="pill">N/A</span></div>
+          <div class="switch"><span>Active Balancer</span><span id="activeBalancer" class="pill">N/A</span></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Topic</th>
+            <th>Payload</th>
+            <th>Timestamp</th>
+          </tr>
+        </thead>
+        <tbody id="rawTopicsBody">
+          <tr><td colspan="3" class="tiny">Waiting for MQTT messages...</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    const mqttDot = document.getElementById("mqttDot");
+    const mqttStatus = document.getElementById("mqttStatus");
+    const lastUpdate = document.getElementById("lastUpdate");
+    const voltage = document.getElementById("voltage");
+    const current = document.getElementById("current");
+    const soc = document.getElementById("soc");
+    const sourceTopic = document.getElementById("sourceTopic");
+    const inverterOn = document.getElementById("inverterOn");
+    const chargingAllowed = document.getElementById("chargingAllowed");
+    const dischargingAllowed = document.getElementById("dischargingAllowed");
+    const activeBalancer = document.getElementById("activeBalancer");
+    const rawTopicsBody = document.getElementById("rawTopicsBody");
+
+    function fmtNumber(value, unit, decimals = 2) {
+      if (typeof value !== "number" || Number.isNaN(value)) {
+        return `-- ${unit}`;
+      }
+      return `${value.toFixed(decimals)} ${unit}`;
+    }
+
+    function setSwitchPill(el, value) {
+      el.classList.remove("on");
+      if (value === true) {
+        el.textContent = "ON";
+        el.classList.add("on");
+        return;
+      }
+      if (value === false) {
+        el.textContent = "OFF";
+        return;
+      }
+      el.textContent = "N/A";
+    }
+
+    function safeJson(value) {
+      try {
+        if (typeof value === "string") {
+          return value;
+        }
+        return JSON.stringify(value);
+      } catch {
+        return "[unserializable payload]";
+      }
+    }
+
+    async function fetchAndRender() {
+      try {
+        const [bmsRes, healthRes] = await Promise.all([
+          fetch("/api/bms", { cache: "no-store" }),
+          fetch("/api/health", { cache: "no-store" })
+        ]);
+
+        if (!bmsRes.ok) {
+          throw new Error(`BMS API failed with ${bmsRes.status}`);
+        }
+
+        const bms = await bmsRes.json();
+        let health = { mqttConnected: false };
+        if (healthRes.ok) {
+          health = await healthRes.json();
+        }
+
+        mqttDot.classList.toggle("ok", Boolean(health.mqttConnected));
+        mqttStatus.textContent = `MQTT: ${health.mqttConnected ? "connected" : "disconnected"}`;
+
+        voltage.textContent = fmtNumber(bms.total_voltage, "V", 2);
+        current.textContent = fmtNumber(bms.current, "A", 2);
+        soc.textContent = fmtNumber(bms.state_of_charge, "%", 1);
+        sourceTopic.textContent = bms.source_topic || "--";
+        lastUpdate.textContent = `Last update: ${bms.timestamp || "--"}`;
+
+        setSwitchPill(inverterOn, bms.inverter_on);
+        setSwitchPill(chargingAllowed, bms.charging_allowed);
+        setSwitchPill(dischargingAllowed, bms.discharging_allowed);
+        setSwitchPill(activeBalancer, bms.active_balancer);
+
+        const entries = Object.entries(bms.raw_topics || {})
+          .sort((a, b) => {
+            const ta = Date.parse(a[1]?.timestamp || "") || 0;
+            const tb = Date.parse(b[1]?.timestamp || "") || 0;
+            return tb - ta;
+          })
+          .slice(0, 16);
+
+        if (entries.length === 0) {
+          rawTopicsBody.innerHTML = '<tr><td colspan="3" class="tiny">Waiting for MQTT messages...</td></tr>';
+        } else {
+          rawTopicsBody.innerHTML = entries.map(([topic, data]) => {
+            const payload = safeJson(data?.payload);
+            const ts = data?.timestamp || "--";
+            return `<tr><td class="mono">${topic}</td><td class="mono">${payload}</td><td class="tiny">${ts}</td></tr>`;
+          }).join("");
+        }
+      } catch (error) {
+        mqttDot.classList.remove("ok");
+        mqttStatus.textContent = "MQTT/API: error";
+        lastUpdate.textContent = `Last update: ${error.message}`;
+      }
+    }
+
+    fetchAndRender();
+    setInterval(fetchAndRender, 2000);
+  </script>
+</body>
+</html>

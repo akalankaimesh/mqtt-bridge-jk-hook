@@ -2,13 +2,16 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const mqtt = require("mqtt");
+const path = require("path");
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+app.use(express.static(path.join(__dirname, "public")));
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
-const topicFilter = process.env.MQTT_TOPIC || "#";
+const configuredTopicFilter = (process.env.MQTT_TOPIC || "#").trim();
+const topicFilter = configuredTopicFilter.endsWith("/") ? `${configuredTopicFilter}#` : configuredTopicFilter;
 
 // In-memory cache with the latest MQTT packet.
 let latestData = {
@@ -28,6 +31,7 @@ const bmsData = {
   charging_allowed: null,
   discharging_allowed: null,
   active_balancer: null,
+  inverter_on: null,
   raw_topics: {}
 };
 
@@ -124,6 +128,10 @@ function updateBmsFromTopic(topic, parsedPayload) {
     setBooleanField("active_balancer", parsedPayload);
   }
 
+  if (normalizedTopic.includes("soc_controlled_output") || normalizedTopic.includes("inverter")) {
+    setBooleanField("inverter_on", parsedPayload);
+  }
+
   // If a JSON object is published on a single topic, pick known JK-BMS keys directly.
   if (parsedPayload && typeof parsedPayload === "object" && !Array.isArray(parsedPayload)) {
     if (Object.prototype.hasOwnProperty.call(parsedPayload, "total_voltage")) {
@@ -143,6 +151,9 @@ function updateBmsFromTopic(topic, parsedPayload) {
     }
     if (Object.prototype.hasOwnProperty.call(parsedPayload, "active_balancer")) {
       setBooleanField("active_balancer", parsedPayload.active_balancer);
+    }
+    if (Object.prototype.hasOwnProperty.call(parsedPayload, "inverter_on")) {
+      setBooleanField("inverter_on", parsedPayload.inverter_on);
     }
   }
 
@@ -223,7 +234,8 @@ app.get("/api/data", (req, res) => {
       state_of_charge: bmsData.state_of_charge,
       charging_allowed: bmsData.charging_allowed,
       discharging_allowed: bmsData.discharging_allowed,
-      active_balancer: bmsData.active_balancer
+      active_balancer: bmsData.active_balancer,
+      inverter_on: bmsData.inverter_on
     }
   });
 });
@@ -242,7 +254,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.get("/", (req, res) => {
-  res.send("ESP32 to ESP8266 MQTT Bridge API is running.");
+  res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
 app.listen(PORT, () => {
