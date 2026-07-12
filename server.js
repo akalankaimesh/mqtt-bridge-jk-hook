@@ -3,6 +3,7 @@ const express = require("express");
 const cors = require("cors");
 const mqtt = require("mqtt");
 const path = require("path");
+const os = require("os");
 
 const app = express();
 app.use(cors());
@@ -15,6 +16,11 @@ const topicFilter = configuredTopicFilter.endsWith("/") ? `${configuredTopicFilt
 const controlBearerToken = (process.env.CONTROL_BEARER_TOKEN || "").trim();
 const toggleRateLimitWindowMs = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_WINDOW_MS || "60000", 10);
 const toggleRateLimitMax = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_MAX || "10", 10);
+const mqttKeepaliveSeconds = Number.parseInt(process.env.MQTT_KEEPALIVE_SECONDS || "30", 10);
+const mqttReconnectMs = Number.parseInt(process.env.MQTT_RECONNECT_MS || "5000", 10);
+const mqttConnectTimeoutMs = Number.parseInt(process.env.MQTT_CONNECT_TIMEOUT_MS || "20000", 10);
+const mqttClientId =
+  (process.env.MQTT_CLIENT_ID || `${os.hostname()}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`).trim();
 const inferredTopicBase = topicFilter
   .replace(/\/+$/, "")
   .replace(/\/\#$/, "")
@@ -46,6 +52,15 @@ const bmsData = {
 };
 
 const toggleRateLimitStore = new Map();
+const mqttStats = {
+  connectCount: 0,
+  disconnectCount: 0,
+  reconnectCount: 0,
+  errorCount: 0,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
+  lastError: null
+};
 
 function toNumberOrNull(value) {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -220,9 +235,15 @@ function limitToggleRequests(req, res, next) {
 
 const brokerUrl = process.env.HIVEMQ_URL;
 const mqttOptions = {
+  clientId: mqttClientId,
   username: process.env.HIVEMQ_USERNAME,
   password: process.env.HIVEMQ_PASSWORD,
-  rejectUnauthorized: true
+  rejectUnauthorized: true,
+  keepalive: mqttKeepaliveSeconds,
+  reconnectPeriod: mqttReconnectMs,
+  connectTimeout: mqttConnectTimeoutMs,
+  clean: true,
+  resubscribe: true
 };
 
 if (!brokerUrl || !mqttOptions.username || !mqttOptions.password) {
@@ -233,7 +254,9 @@ if (!brokerUrl || !mqttOptions.username || !mqttOptions.password) {
 const client = mqtt.connect(brokerUrl, mqttOptions);
 
 client.on("connect", () => {
-  console.log("Connected to HiveMQ Cloud broker.");
+  mqttStats.connectCount += 1;
+  mqttStats.lastConnectedAt = new Date().toISOString();
+  console.log(`Connected to HiveMQ Cloud broker (clientId: ${mqttClientId}).`);
   client.subscribe(topicFilter, (err) => {
     if (err) {
       console.error("Failed to subscribe:", err.message);
@@ -269,14 +292,28 @@ client.on("message", (topic, message) => {
 });
 
 client.on("reconnect", () => {
+  mqttStats.reconnectCount += 1;
   console.log("Reconnecting to HiveMQ...");
 });
 
+client.on("offline", () => {
+  console.warn("MQTT client is offline.");
+});
+
 client.on("close", () => {
+  mqttStats.disconnectCount += 1;
+  mqttStats.lastDisconnectedAt = new Date().toISOString();
   console.log("MQTT connection closed.");
 });
 
+client.on("end", () => {
+  mqttStats.lastDisconnectedAt = new Date().toISOString();
+  console.log("MQTT client ended.");
+});
+
 client.on("error", (err) => {
+  mqttStats.errorCount += 1;
+  mqttStats.lastError = err.message;
   console.error("MQTT error:", err.message);
 });
 
@@ -362,6 +399,8 @@ app.get("/api/health", (req, res) => {
     status: "ok",
     mqttConnected: client.connected,
     topic: topicFilter,
+    clientId: mqttClientId,
+    mqtt: mqttStats,
     timestamp: new Date().toISOString()
   });
 });
