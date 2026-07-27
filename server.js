@@ -12,7 +12,11 @@ app.use(express.static(path.join(__dirname, "public")));
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const configuredTopicFilter = (process.env.MQTT_TOPIC || "#").trim();
-const topicFilter = configuredTopicFilter.endsWith("/") ? `${configuredTopicFilter}#` : configuredTopicFilter;
+const configuredTopicFiltersCsv = (process.env.MQTT_TOPICS || "").trim();
+const topicFilters = (configuredTopicFiltersCsv
+  ? configuredTopicFiltersCsv.split(",").map((topic) => topic.trim()).filter(Boolean)
+  : [configuredTopicFilter]
+).map((topic) => (topic.endsWith("/") ? `${topic}#` : topic));
 const controlBearerToken = (process.env.CONTROL_BEARER_TOKEN || "").trim();
 const toggleRateLimitWindowMs = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_WINDOW_MS || "60000", 10);
 const toggleRateLimitMax = Number.parseInt(process.env.TOGGLE_RATE_LIMIT_MAX || "10", 10);
@@ -22,13 +26,17 @@ const mqttReconnectMs = Number.parseInt(process.env.MQTT_RECONNECT_MS || "5000",
 const mqttConnectTimeoutMs = Number.parseInt(process.env.MQTT_CONNECT_TIMEOUT_MS || "20000", 10);
 const mqttClientId =
   (process.env.MQTT_CLIENT_ID || `${os.hostname()}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`).trim();
-const inferredTopicBase = topicFilter
+const inferredTopicBase = (topicFilters[0] || "#")
   .replace(/\/+$/, "")
   .replace(/\/\#$/, "")
   .replace(/\/\+$/, "")
   .replace(/\/$/, "");
-const socOutputCommandTopic =
-  (process.env.SOC_OUTPUT_COMMAND_TOPIC || `${inferredTopicBase}/switch/soc_controlled_output/command`).trim();
+const explicitSocOutputCommandTopic = (process.env.SOC_OUTPUT_COMMAND_TOPIC || "").trim();
+const explicitSocOutputCommandTopics = (process.env.SOC_OUTPUT_COMMAND_TOPICS || "")
+  .split(",")
+  .map((topic) => topic.trim())
+  .filter(Boolean);
+let activeTopicBase = inferredTopicBase;
 
 // In-memory cache with the latest MQTT packet.
 let latestData = {
@@ -212,7 +220,10 @@ function updateBmsFromTopic(topic, parsedPayload) {
     setBooleanField("active_balancer", parsedPayload);
   }
 
-  if (normalizedTopic.endsWith("/switch/soc_controlled_output/state")) {
+  if (
+    normalizedTopic.endsWith("/switch/soc_controlled_output/state") ||
+    normalizedTopic.endsWith("/switch/voltage_controlled_output/state")
+  ) {
     setBooleanField("inverter_on", parsedPayload);
   }
 
@@ -254,6 +265,28 @@ function updateBmsFromTopic(topic, parsedPayload) {
   if (typeof parsedPayload === "string" && textPayload.length > 0) {
     bmsData.raw_topics[topic].payload = parsedPayload;
   }
+}
+
+function deriveTopicBase(topic) {
+  return topic
+    .replace(/\/(sensor|switch|binary_sensor|number|button|text_sensor)\/[^/]+\/(state|command|set)$/i, "")
+    .replace(/\/status$/i, "");
+}
+
+function getSocOutputCommandTopics() {
+  if (explicitSocOutputCommandTopic) {
+    return [explicitSocOutputCommandTopic];
+  }
+
+  if (explicitSocOutputCommandTopics.length > 0) {
+    return explicitSocOutputCommandTopics;
+  }
+
+  const base = activeTopicBase || inferredTopicBase;
+  return [
+    `${base}/switch/soc_controlled_output/command`,
+    `${base}/switch/voltage_controlled_output/command`
+  ];
 }
 
 function requireControlBearerToken(req, res, next) {
@@ -323,18 +356,22 @@ client.on("connect", () => {
   mqttStats.connectCount += 1;
   mqttStats.lastConnectedAt = new Date().toISOString();
   console.log(`Connected to HiveMQ Cloud broker (clientId: ${mqttClientId}).`);
-  client.subscribe(topicFilter, (err) => {
+  client.subscribe(topicFilters, (err) => {
     if (err) {
       console.error("Failed to subscribe:", err.message);
       return;
     }
-    console.log(`Subscribed to topic filter: ${topicFilter}`);
+    console.log(`Subscribed to topic filters: ${topicFilters.join(", ")}`);
   });
 });
 
 client.on("message", (topic, message) => {
   const raw = message.toString();
   let parsedPayload;
+  const detectedBase = deriveTopicBase(topic);
+  if (detectedBase) {
+    activeTopicBase = detectedBase;
+  }
 
   try {
     parsedPayload = JSON.parse(raw);
@@ -450,23 +487,37 @@ app.post("/bms/soc-output/toggle", requireControlBearerToken, limitToggleRequest
   }
 
   const payload = targetState ? "ON" : "OFF";
+  const topics = Array.from(new Set(getSocOutputCommandTopics().filter(Boolean)));
+  let completed = 0;
+  let firstError = null;
 
-  return client.publish(socOutputCommandTopic, payload, { qos: 1, retain: false }, (err) => {
-    if (err) {
-      return res.status(500).json({
-        status: "error",
-        message: "Failed to publish toggle command",
-        details: err.message
+  topics.forEach((topic) => {
+    client.publish(topic, payload, { qos: 1, retain: false }, (err) => {
+      if (err && !firstError) {
+        firstError = err;
+      }
+
+      completed += 1;
+      if (completed !== topics.length) {
+        return;
+      }
+
+      if (firstError) {
+        return res.status(500).json({
+          status: "error",
+          message: "Failed to publish toggle command",
+          details: firstError.message
+        });
+      }
+
+      bmsData.inverter_on = targetState;
+
+      return res.json({
+        status: "success",
+        soc_output: targetState,
+        payload,
+        topics
       });
-    }
-
-    bmsData.inverter_on = targetState;
-
-    return res.json({
-      status: "success",
-      soc_output: targetState,
-      payload,
-      topic: socOutputCommandTopic
     });
   });
 });
@@ -475,7 +526,8 @@ app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
     mqttConnected: client.connected,
-    topic: topicFilter,
+    topic: topicFilters.length === 1 ? topicFilters[0] : topicFilters,
+    activeTopicBase,
     clientId: mqttClientId,
     mqtt: mqttStats,
     timestamp: new Date().toISOString()
