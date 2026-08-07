@@ -474,14 +474,6 @@ app.get("/bms/relay-data", (req, res) => {
     total_voltage: bmsSnapshot.is_live ? bmsSnapshot.total_voltage : null,
     current: bmsSnapshot.is_live ? bmsSnapshot.current : null,
     soc_controlled_output: bmsSnapshot.is_live ? bmsSnapshot.inverter_on : null,
-    bms_errors: bmsSnapshot.is_live ? bmsSnapshot.bms_errors : null,
-    is_live: bmsSnapshot.is_live,
-    last_known_soc: bmsSnapshot.state_of_charge,
-    last_known_total_voltage: bmsSnapshot.total_voltage,
-    last_known_current: bmsSnapshot.current,
-    last_known_soc_controlled_output: bmsSnapshot.inverter_on,
-    last_known_bms_errors: bmsSnapshot.bms_errors,
-    last_bms_update_at: bmsSnapshot.last_bms_update_at,
     device_online: bmsSnapshot.device_online
   });
 });
