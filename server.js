@@ -57,7 +57,8 @@ const bmsData = {
     total_voltage: null,
     current: null,
     state_of_charge: null,
-    inverter_on: null
+    inverter_on: null,
+    bms_errors: null
   },
   total_voltage: null,
   current: null,
@@ -66,6 +67,7 @@ const bmsData = {
   discharging_allowed: null,
   active_balancer: null,
   inverter_on: null,
+  bms_errors: null,
   raw_topics: {}
 };
 
@@ -146,6 +148,19 @@ function setBooleanField(field, value) {
   }
 }
 
+function setTextField(field, value) {
+  if (value === null || value === undefined) {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  bmsData[field] = String(value);
+  bmsData.last_bms_update_at = nowIso;
+  if (Object.prototype.hasOwnProperty.call(bmsData.field_timestamps, field)) {
+    bmsData.field_timestamps[field] = nowIso;
+  }
+}
+
 function getBmsSnapshot() {
   const now = Date.now();
   const requiredFields = ["total_voltage", "current", "state_of_charge"];
@@ -220,6 +235,10 @@ function updateBmsFromTopic(topic, parsedPayload) {
     setBooleanField("active_balancer", parsedPayload);
   }
 
+  if (normalizedTopic.endsWith("/sensor/bms_errors/state")) {
+    setTextField("bms_errors", parsedPayload);
+  }
+
   if (
     normalizedTopic.endsWith("/switch/soc_controlled_output/state") ||
     normalizedTopic.endsWith("/switch/voltage_controlled_output/state")
@@ -258,6 +277,9 @@ function updateBmsFromTopic(topic, parsedPayload) {
     }
     if (Object.prototype.hasOwnProperty.call(parsedPayload, "inverter_on")) {
       setBooleanField("inverter_on", parsedPayload.inverter_on);
+    }
+    if (Object.prototype.hasOwnProperty.call(parsedPayload, "bms_errors")) {
+      setTextField("bms_errors", parsedPayload.bms_errors);
     }
   }
 
@@ -432,6 +454,7 @@ app.get("/api/data", (req, res) => {
       discharging_allowed: bmsSnapshot.discharging_allowed,
       active_balancer: bmsSnapshot.active_balancer,
       inverter_on: bmsSnapshot.inverter_on,
+      bms_errors: bmsSnapshot.bms_errors,
       is_live: bmsSnapshot.is_live,
       is_stale: bmsSnapshot.is_stale,
       device_online: bmsSnapshot.device_online,
@@ -451,11 +474,13 @@ app.get("/bms/relay-data", (req, res) => {
     total_voltage: bmsSnapshot.is_live ? bmsSnapshot.total_voltage : null,
     current: bmsSnapshot.is_live ? bmsSnapshot.current : null,
     soc_controlled_output: bmsSnapshot.is_live ? bmsSnapshot.inverter_on : null,
+    bms_errors: bmsSnapshot.is_live ? bmsSnapshot.bms_errors : null,
     is_live: bmsSnapshot.is_live,
     last_known_soc: bmsSnapshot.state_of_charge,
     last_known_total_voltage: bmsSnapshot.total_voltage,
     last_known_current: bmsSnapshot.current,
     last_known_soc_controlled_output: bmsSnapshot.inverter_on,
+    last_known_bms_errors: bmsSnapshot.bms_errors,
     last_bms_update_at: bmsSnapshot.last_bms_update_at,
     device_online: bmsSnapshot.device_online
   });
